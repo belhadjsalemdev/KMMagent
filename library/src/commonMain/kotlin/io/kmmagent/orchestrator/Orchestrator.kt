@@ -51,15 +51,20 @@ class Orchestrator(private val config: AgentConfig) {
                 )
                 emit(AgentEvent.LlmRequest(request))
                 val sb = StringBuilder()
-                config.provider.stream(request).collect { chunk ->
-                    if (chunk is ChatChunk.TextDelta) {
-                        sb.append(chunk.text)
-                        emit(AgentEvent.Token(chunk.text))
+                try {
+                    config.provider.stream(request).collect { chunk ->
+                        if (chunk is ChatChunk.TextDelta) {
+                            sb.append(chunk.text)
+                            emit(AgentEvent.Token(chunk.text))
+                        }
                     }
+                    tracker.iterationCount = 1
+                    val output = if (config.mode == AgentMode.JSON) extractJson(sb.toString()) else sb.toString()
+                    emit(AgentEvent.Done(output, tracker.build(startMark)))
+                } catch (e: Exception) {
+                    emit(AgentEvent.Error("Provider error: ${e.message}"))
+                    emit(AgentEvent.Done("", tracker.build(startMark)))
                 }
-                tracker.iterationCount = 1
-                val output = if (config.mode == AgentMode.JSON) extractJson(sb.toString()) else sb.toString()
-                emit(AgentEvent.Done(output, tracker.build(startMark)))
             }
             else -> streamAgenticLoop(task, sessionId, tracker, startMark)
         }
@@ -230,6 +235,7 @@ class Orchestrator(private val config: AgentConfig) {
 
             invokeHooks(HookEvent.PreLlmCall(request))?.let { blocked ->
                 emit(AgentEvent.Error(blocked))
+                emit(AgentEvent.Done("", tracker.build(startMark)))
                 done = true
                 return@repeat
             }
@@ -238,6 +244,7 @@ class Orchestrator(private val config: AgentConfig) {
                 withRetry(config.retryPolicy) { config.provider.chat(request) }
             } catch (e: Exception) {
                 emit(AgentEvent.Error("Provider error: ${e.message}"))
+                emit(AgentEvent.Done("", tracker.build(startMark)))
                 done = true
                 return@repeat
             }
@@ -248,6 +255,7 @@ class Orchestrator(private val config: AgentConfig) {
 
             invokeHooks(HookEvent.PostLlmCall(request, response))?.let { blocked ->
                 emit(AgentEvent.Error(blocked))
+                emit(AgentEvent.Done("", tracker.build(startMark)))
                 done = true
                 return@repeat
             }
@@ -299,6 +307,7 @@ class Orchestrator(private val config: AgentConfig) {
                     val tool = config.tools.find { it.name == adjustedCall.name }
                     if (tool == null) {
                         emit(AgentEvent.Error("Unknown tool: ${adjustedCall.name}"))
+                        emit(AgentEvent.Done("", tracker.build(startMark)))
                         done = true
                         return@repeat
                     }
@@ -353,6 +362,7 @@ class Orchestrator(private val config: AgentConfig) {
 
             } else {
                 emit(AgentEvent.Error("No response from provider"))
+                emit(AgentEvent.Done("", tracker.build(startMark)))
                 done = true
             }
         }
@@ -360,6 +370,7 @@ class Orchestrator(private val config: AgentConfig) {
         if (!done) {
             invokeHooks(HookEvent.Stop("Max iterations reached"))
             emit(AgentEvent.Error("Max iterations (${config.maxIterations}) reached"))
+            emit(AgentEvent.Done("", tracker.build(startMark)))
         }
     }
 
